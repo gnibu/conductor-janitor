@@ -497,6 +497,42 @@ def dashboard(cfg: Config, db: DbSets) -> tuple[list[Worktree], list[Folder]]:
 # --------------------------------------------------------------------------- #
 # interactive menu
 # --------------------------------------------------------------------------- #
+class MenuItem(BaseModel):
+    key: str            # value returned when picked
+    label: str          # short name shown in the table
+    desc: str = ""      # what it does
+
+
+def pick(title: str, items: list[MenuItem], default: str | None = None) -> str:
+    """Render a numbered menu and return the chosen item's key.
+
+    Accepts either the row number (1..N) or the key word, so the user can
+    just hit a digit instead of typing the whole action name.
+    """
+    t = Table(show_header=False, box=None, padding=(0, 2, 0, 0))
+    t.add_column("#", justify="right", style="bold cyan")
+    t.add_column("action", style="bold")
+    t.add_column("desc", style="dim")
+    for i, it in enumerate(items, start=1):
+        marker = " [dim](default)[/]" if it.key == default else ""
+        t.add_row(str(i), it.label + marker, it.desc)
+    console.print(t)
+
+    numbers = [str(i) for i in range(1, len(items) + 1)]
+    keys = [it.key for it in items]
+    raw = Prompt.ask(
+        title,
+        choices=numbers + keys,
+        default=default,
+        show_choices=False,
+    )
+    if raw is None:
+        raw = default or numbers[0]
+    if raw in keys:
+        return raw
+    return items[int(raw) - 1].key
+
+
 def action_worktrees(cfg: Config, wts: list[Worktree]) -> None:
     clean = [w for w in wts if w.bucket is WtBucket.CLEAN]
     review = [w for w in wts if w.bucket is WtBucket.REVIEW]
@@ -507,8 +543,14 @@ def action_worktrees(cfg: Config, wts: list[Worktree]) -> None:
         f"CLEAN={len(clean)}  REVIEW={len(review)} "
         "(REVIEW = squash-merged; removal keeps branch refs so nothing is lost)"
     )
-    choice = Prompt.ask(
-        "Remove which?", choices=["clean", "all", "cancel"], default="cancel"
+    choice = pick(
+        "Remove which?",
+        [
+            MenuItem(key="clean", label="clean", desc=f"CLEAN only ({len(clean)})"),
+            MenuItem(key="all", label="all", desc=f"CLEAN + REVIEW ({len(clean) + len(review)})"),
+            MenuItem(key="cancel", label="cancel", desc="back to menu"),
+        ],
+        default="cancel",
     )
     if choice == "cancel":
         return
@@ -526,9 +568,16 @@ def action_folders(cfg: Config, folders: list[Folder]) -> None:
     if not folders:
         console.print("[dim]No orphan folders.[/]")
         return
-    cats = Prompt.ask(
+    n = {c: sum(1 for f in folders if f.category is c) for c in FolderCat}
+    cats = pick(
         "Quarantine which categories?",
-        choices=["all", "archived", "dup", "unknown", "cancel"],
+        [
+            MenuItem(key="all", label="all", desc=f"every orphan ({len(folders)})"),
+            MenuItem(key="archived", label="archived", desc=f"dangling-archived ({n[FolderCat.ARCHIVED]})"),
+            MenuItem(key="dup", label="dup", desc=f"stale-dup ({n[FolderCat.DUP]})"),
+            MenuItem(key="unknown", label="unknown", desc=f"unknown ({n[FolderCat.UNKNOWN]})"),
+            MenuItem(key="cancel", label="cancel", desc="back to menu"),
+        ],
         default="all",
     )
     if cats == "cancel":
@@ -549,9 +598,18 @@ def menu(cfg: Config) -> None:
     while True:
         db = load_db_sets(cfg)
         wts, folders = dashboard(cfg, db)
-        choice = Prompt.ask(
-            "\nAction",
-            choices=["worktrees", "folders", "list", "purge", "refresh", "quit"],
+        removable = sum(1 for w in wts if w.bucket is not WtBucket.DIRTY)
+        console.print()
+        choice = pick(
+            "Action",
+            [
+                MenuItem(key="worktrees", label="worktrees", desc=f"remove archived worktrees ({removable} removable)"),
+                MenuItem(key="folders", label="folders", desc=f"quarantine orphan folders ({len(folders)})"),
+                MenuItem(key="list", label="list", desc="show quarantine contents"),
+                MenuItem(key="purge", label="purge", desc="delete old quarantined folders"),
+                MenuItem(key="refresh", label="refresh", desc="re-scan"),
+                MenuItem(key="quit", label="quit", desc="exit"),
+            ],
             default="quit",
         )
         if choice == "quit":
