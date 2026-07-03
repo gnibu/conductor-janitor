@@ -396,6 +396,18 @@ def quarantine_folders(cfg: Config, folders: list[Folder]) -> None:
     console.print(f"\n[bold]folders quarantined={ok} failed={fail}[/] (reversible)")
 
 
+def quarantine_count(cfg: Config) -> int:
+    q = cfg.quarantine
+    if not q.exists():
+        return 0
+    return sum(
+        1
+        for cat in FolderCat
+        for p in (q / cat.value).glob("*")
+        if p.is_dir()
+    )
+
+
 def list_quarantine(cfg: Config) -> None:
     q = cfg.quarantine
     if not q.exists():
@@ -594,6 +606,60 @@ def action_folders(cfg: Config, folders: list[Folder]) -> None:
         quarantine_folders(cfg, targets)
 
 
+def _folder_size(path: Path) -> str:
+    out = subprocess.run(
+        ["du", "-sh", str(path)], capture_output=True, text=True
+    ).stdout
+    return out.split("\t")[0] or "?"
+
+
+def _folder_git(cfg: Config, path: Path) -> str:
+    if not (path / ".git").exists():
+        return "not a git checkout"
+    branch = git_out(["rev-parse", "--abbrev-ref", "HEAD"], cwd=path) or "?"
+    dirty = _is_dirty(git_out(["status", "--porcelain=v1"], cwd=path))
+    ahead = _ahead(path, cfg.remote_base)
+    state = "[red]dirty[/]" if dirty else "clean"
+    return f"{branch} · {ahead} ahead · {state}"
+
+
+_DIAGNOSIS = {
+    FolderCat.ARCHIVED: (
+        "Conductor archived this workspace and its git worktree is already "
+        "gone — a leftover checkout on disk. Safe to quarantine."
+    ),
+    FolderCat.DUP: (
+        "Old branch-named copy. The live workspace now runs this branch from "
+        "a city-named dir, so this one is a stale duplicate."
+    ),
+    FolderCat.UNKNOWN: (
+        "No conductor.db row and its branch is not a live workspace — origin "
+        "unknown. Inspect the git column before removing."
+    ),
+}
+
+
+def diagnose_folders(cfg: Config, folders: list[Folder]) -> None:
+    if not folders:
+        console.print("[dim]No orphan folders to diagnose.[/]")
+        return
+    t = Table(title="Orphan folder diagnosis", show_lines=True)
+    t.add_column("name", style="bold", overflow="fold")
+    t.add_column("category")
+    t.add_column("size", justify="right")
+    t.add_column("git")
+    t.add_column("why", style="dim", overflow="fold")
+    for f in folders:
+        t.add_row(
+            f.name,
+            f.category.value,
+            _folder_size(f.path),
+            _folder_git(cfg, f.path),
+            _DIAGNOSIS[f.category],
+        )
+    console.print(t)
+
+
 def menu(cfg: Config) -> None:
     while True:
         db = load_db_sets(cfg)
@@ -605,7 +671,8 @@ def menu(cfg: Config) -> None:
             [
                 MenuItem(key="worktrees", label="worktrees", desc=f"remove archived worktrees ({removable} removable)"),
                 MenuItem(key="folders", label="folders", desc=f"quarantine orphan folders ({len(folders)})"),
-                MenuItem(key="list", label="list", desc="show quarantine contents"),
+                MenuItem(key="diagnose", label="diagnose", desc=f"explain each orphan folder ({len(folders)})"),
+                MenuItem(key="list", label="list", desc=f"show quarantine contents ({quarantine_count(cfg)})"),
                 MenuItem(key="purge", label="purge", desc="delete old quarantined folders"),
                 MenuItem(key="refresh", label="refresh", desc="re-scan"),
                 MenuItem(key="quit", label="quit", desc="exit"),
@@ -618,6 +685,8 @@ def menu(cfg: Config) -> None:
             action_worktrees(cfg, wts)
         elif choice == "folders":
             action_folders(cfg, folders)
+        elif choice == "diagnose":
+            diagnose_folders(cfg, folders)
         elif choice == "list":
             list_quarantine(cfg)
         elif choice == "purge":
