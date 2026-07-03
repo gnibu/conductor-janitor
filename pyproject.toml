@@ -1,0 +1,30 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "conductor-janitor"
+version = "0.1.0"
+description = "Reclaim disk from Conductor's leftover git worktrees and orphaned checkout folders."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+authors = [{ name = "Benoit Pothier" }]
+keywords = ["conductor", "git", "worktree", "cleanup", "cli"]
+dependencies = [
+    "rich>=13",
+    "pydantic>=2",
+]
+
+[project.scripts]
+conductor-janitor = "conductor_janitor.cli:main"
+
+[project.optional-dependencies]
+dev = ["mypy>=1.8"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/conductor_janitor"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
