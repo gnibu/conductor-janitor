@@ -23,10 +23,23 @@ orphaned, and cleans them up safely.
 
 ## Install
 
+Straight from GitHub (recommended):
+
 ```bash
-pipx install /path/to/conductor-janitor      # from a local clone
-# or, once published:
-pipx install conductor-janitor
+pipx install git+https://github.com/gnibu/conductor-janitor.git
+```
+
+Or from a local clone:
+
+```bash
+pipx install /path/to/conductor-janitor
+pipx install --editable /path/to/conductor-janitor   # for development
+```
+
+Upgrade later:
+
+```bash
+pipx reinstall conductor-janitor
 ```
 
 Then run:
