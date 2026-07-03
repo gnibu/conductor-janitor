@@ -463,7 +463,12 @@ def purge_quarantine(cfg: Config, days: int) -> None:
 # --------------------------------------------------------------------------- #
 def render_worktrees(items: list[Worktree]) -> None:
     counts = {b: sum(1 for w in items if w.bucket is b) for b in WtBucket}
-    t = Table(title="Archived-but-git-tracked worktrees")
+    t = Table(
+        title="Archived-but-git-tracked worktrees",
+        caption="Conductor archived these; git still tracks them. Removing drops the "
+        "checkout but keeps the branch ref — committed work is never lost.",
+        caption_justify="left",
+    )
     t.add_column("bucket")
     t.add_column("n", justify="right")
     t.add_column("meaning")
@@ -479,7 +484,12 @@ def render_worktrees(items: list[Worktree]) -> None:
 
 def render_folders(folders: list[Folder], skipped_live: int) -> None:
     counts = {c: sum(1 for f in folders if f.category is c) for c in FolderCat}
-    t = Table(title="Orphan folders (not registered worktrees)")
+    t = Table(
+        title="Orphan folders (not registered worktrees)",
+        caption="On-disk dirs git no longer tracks as worktrees. Quarantine MOVES "
+        "them to a reversible holding dir — never a blind rm.",
+        caption_justify="left",
+    )
     t.add_column("category")
     t.add_column("n", justify="right")
     t.add_column("meaning")
@@ -490,7 +500,7 @@ def render_folders(folders: list[Folder], skipped_live: int) -> None:
     console.print(f"[dim]live workspaces skipped (untouched): {skipped_live}[/]")
 
 
-def dashboard(cfg: Config, db: DbSets) -> tuple[list[Worktree], list[Folder]]:
+def header_panel(cfg: Config) -> None:
     console.print(
         Panel.fit(
             f"[bold]Conductor workspace janitor[/] — [cyan]{cfg.repo_name}[/]\n"
@@ -499,6 +509,24 @@ def dashboard(cfg: Config, db: DbSets) -> tuple[list[Worktree], list[Folder]]:
             border_style="cyan",
         )
     )
+
+
+def summary_line(
+    wts: list[Worktree], folders: list[Folder], skipped: int
+) -> str:
+    wc = {b: sum(1 for w in wts if w.bucket is b) for b in WtBucket}
+    fc = {c: sum(1 for f in folders if f.category is c) for c in FolderCat}
+    return (
+        f"[bold]worktrees[/]  [green]{wc[WtBucket.CLEAN]} clean[/] · "
+        f"[yellow]{wc[WtBucket.REVIEW]} review[/] · [red]{wc[WtBucket.DIRTY]} dirty[/]"
+        f"     [bold]orphan folders[/]  {fc[FolderCat.ARCHIVED]} archived · "
+        f"{fc[FolderCat.DUP]} dup · {fc[FolderCat.UNKNOWN]} unknown"
+        f"     [dim]live skipped {skipped}[/]"
+    )
+
+
+def dashboard(cfg: Config, db: DbSets) -> tuple[list[Worktree], list[Folder]]:
+    header_panel(cfg)
     wts = scan_worktrees(cfg, db)
     folders, skipped = scan_folders(cfg, db)
     render_worktrees(wts)
@@ -639,11 +667,32 @@ _DIAGNOSIS = {
 }
 
 
-def diagnose_folders(cfg: Config, folders: list[Folder]) -> None:
+def diagnose(
+    cfg: Config,
+    wts: list[Worktree],
+    folders: list[Folder],
+    skipped: int,
+) -> None:
+    console.print(
+        Panel.fit(
+            "[bold]What this tool found[/]\n"
+            "Conductor archives a workspace in its own DB but does not always "
+            "reap the leftovers. They come in two forms:\n\n"
+            "  [cyan]worktrees[/]  git still tracks, Conductor archived — "
+            "removable, branch refs kept\n"
+            "  [cyan]folders[/]    on disk, not a registered worktree — "
+            "quarantined (moved, reversible)\n\n"
+            "The tables below bucket them by [italic]why[/] they are leftover; "
+            "the last table diagnoses each orphan folder individually.",
+            border_style="cyan",
+        )
+    )
+    render_worktrees(wts)
+    render_folders(folders, skipped)
     if not folders:
-        console.print("[dim]No orphan folders to diagnose.[/]")
+        console.print("[dim]No orphan folders to inspect individually.[/]")
         return
-    t = Table(title="Orphan folder diagnosis", show_lines=True)
+    t = Table(title="Per-folder diagnosis", show_lines=True)
     t.add_column("name", style="bold", overflow="fold")
     t.add_column("category")
     t.add_column("size", justify="right")
@@ -661,17 +710,21 @@ def diagnose_folders(cfg: Config, folders: list[Folder]) -> None:
 
 
 def menu(cfg: Config) -> None:
+    header_panel(cfg)
     while True:
         db = load_db_sets(cfg)
-        wts, folders = dashboard(cfg, db)
+        wts = scan_worktrees(cfg, db)
+        folders, skipped = scan_folders(cfg, db)
         removable = sum(1 for w in wts if w.bucket is not WtBucket.DIRTY)
+        console.print()
+        console.print(summary_line(wts, folders, skipped))
         console.print()
         choice = pick(
             "Action",
             [
+                MenuItem(key="diagnose", label="diagnose", desc=f"explain the leftovers, per folder ({len(folders)})"),
                 MenuItem(key="worktrees", label="worktrees", desc=f"remove archived worktrees ({removable} removable)"),
                 MenuItem(key="folders", label="folders", desc=f"quarantine orphan folders ({len(folders)})"),
-                MenuItem(key="diagnose", label="diagnose", desc=f"explain each orphan folder ({len(folders)})"),
                 MenuItem(key="list", label="list", desc=f"show quarantine contents ({quarantine_count(cfg)})"),
                 MenuItem(key="purge", label="purge", desc="delete old quarantined folders"),
                 MenuItem(key="refresh", label="refresh", desc="re-scan"),
@@ -681,12 +734,12 @@ def menu(cfg: Config) -> None:
         )
         if choice == "quit":
             return
-        if choice == "worktrees":
+        if choice == "diagnose":
+            diagnose(cfg, wts, folders, skipped)
+        elif choice == "worktrees":
             action_worktrees(cfg, wts)
         elif choice == "folders":
             action_folders(cfg, folders)
-        elif choice == "diagnose":
-            diagnose_folders(cfg, folders)
         elif choice == "list":
             list_quarantine(cfg)
         elif choice == "purge":
